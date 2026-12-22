@@ -4,7 +4,7 @@ export class Room {
  async fetch(req){if(new URL(req.url).pathname==='/api/game')return this.game(req);if(new URL(req.url).pathname.startsWith('/api/balloon/'))return this.balloon(req);return this.ctx.blockConcurrencyWhile(async()=>{let s=await this.ctx.storage.get('state')||{names:[],winners:[],closed:false,spin:null};const path=new URL(req.url).pathname;const now=Date.now();if(s.spin&&now>=s.spin.end){s.winners.push(s.spin.name);s.spin=null;await this.ctx.storage.put('state',s)}
  const out=(x,status=200)=>Response.json(x,{status,headers:{'Cache-Control':'no-store'}});const view=()=>({...s,now:Date.now(),spin:s.spin?{...s.spin}:null});
  if(path==='/api/state'&&req.method==='GET')return out(view());if(req.method!=='POST')return out({error:'Method not allowed'},405);let b;try{b=await req.json()}catch{return out({error:'Invalid request'},400)}
- if(path==='/api/join'){const n=String(b.name||'').trim().normalize('NFC');if(s.closed||!n||n.length>30||s.names.length>=500||s.names.includes(n))return out({error:'참여 마감, 중복 이름 또는 입력 오류'},400);s.names.push(n)}else{if(!this.env.ADMIN_PASSWORD||b.password!==this.env.ADMIN_PASSWORD)return out({error:'관리자 비밀번호 오류'},403);if(path==='/api/reset-draw'||path==='/api/reset-all'){if(s.spin)return out({error:'추첨 중에는 초기화할 수 없습니다'},409);s.winners=[];s.spin=null;s.resetId=crypto.randomUUID();if(path==='/api/reset-all'){s.names=[];s.closed=false;s.eventId=s.resetId;}}else if(path==='/api/close')s.closed=true;else if(path==='/api/spin'){const pool=s.names.filter(n=>!s.winners.includes(n));if(!s.closed||s.spin||s.winners.length>=10||!pool.length)return out({error:'추첨 불가'},400);const a=new Uint32Array(1);const limit=Math.floor(4294967296/pool.length)*pool.length;do{crypto.getRandomValues(a)}while(a[0]>=limit);const index=a[0]%pool.length;s.spin={pool,index,name:pool[index],start:now+700,end:now+5700,id:crypto.randomUUID()}}else return out({error:'Not found'},404)}await this.ctx.storage.put('state',s);return out(view())})}
+ if(path==='/api/join'){const n=String(b.name||'').trim().normalize('NFC');if(s.closed||!n||n.length>30||s.names.length>=100||s.names.includes(n))return out({error:'참여 마감, 중복 이름 또는 입력 오류'},400);s.names.push(n)}else{if(!this.env.ADMIN_PASSWORD||b.password!==this.env.ADMIN_PASSWORD)return out({error:'관리자 비밀번호 오류'},403);if(path==='/api/reset-draw'||path==='/api/reset-all'){if(s.spin)return out({error:'추첨 중에는 초기화할 수 없습니다'},409);s.winners=[];s.spin=null;s.resetId=crypto.randomUUID();if(path==='/api/reset-all'){s.names=[];s.closed=false;s.eventId=s.resetId;}}else if(path==='/api/close')s.closed=true;else if(path==='/api/spin'){const pool=s.names.filter(n=>!s.winners.includes(n));if(!s.closed||s.spin||s.winners.length>=10||!pool.length)return out({error:'추첨 불가'},400);const a=new Uint32Array(1);const limit=Math.floor(4294967296/pool.length)*pool.length;do{crypto.getRandomValues(a)}while(a[0]>=limit);const index=a[0]%pool.length;s.spin={pool,index,name:pool[index],start:now+700,end:now+5700,id:crypto.randomUUID()}}else return out({error:'Not found'},404)}await this.ctx.storage.put('state',s);return out(view())})}
 
  async balloon(req){
  return this.ctx.blockConcurrencyWhile(async()=>{
@@ -19,10 +19,12 @@ export class Room {
  let token;
  if(path==='join'){
  const name=String(b.name||'').trim().normalize('NFC');
- if(s.phase!=='waiting'||!name||name.length>30||s.players.length>=100||s.players.some(p=>p.name===name))return out({error:'참가 마감 또는 중복 이름'},400);
- token=crypto.randomUUID();s.players.push({id:crypto.randomUUID(),token,name,count:0,color:Math.round(s.players.length*137.508)%360,last:0,seq:0});
+ const existing=s.players.find(p=>p.name===name);
+ if(existing&&!existing.token&&s.phase==='waiting'){token=crypto.randomUUID();existing.token=token;}
+ else {if(s.phase!=='waiting'||!name||name.length>30||s.players.length>=100||existing)return out({error:'참가 마감 또는 중복 이름'},400);
+ token=crypto.randomUUID();s.players.push({id:crypto.randomUUID(),token,name,count:0,color:Math.round(s.players.length*137.508)%360,last:0,seq:0});}
  }else if(path==='tap'){
- const p=s.players.find(p=>p.token===b.token);
+ const p=b.token&&s.players.find(p=>p.token===b.token);
  if(!p)return out({error:'다시 참가해주세요'},403);
  if(s.phase!=='running'||now<s.start||b.run!==s.run)return out(view());
  if(!Number.isSafeInteger(b.seq)||b.seq<=p.seq)return out(view());
@@ -35,8 +37,8 @@ export class Room {
  else if(path==='next'||path==='reset-round'){if(path==='next'&&s.phase!=='finished')return out({error:'현재 라운드를 완료하세요'},409);if(path==='next')s.round++;else s.history=s.history.filter(w=>w.round!==s.round);s.phase='waiting';s.winner=null;s.start=0;s.run=crypto.randomUUID();s.players.forEach(p=>{p.count=0;p.last=0;p.seq=0});}
  else if(path==='reset-all')s=fresh();else return out({error:'Not found'},404);
  }
- await this.ctx.storage.put('balloon',s);return out({...view(),...(token?{token,id:s.players.at(-1).id}:{})});
+ await this.ctx.storage.put('balloon',s);return out({...view(),...(token?{token,id:s.players.find(p=>p.token===token).id}:{})});
  });
  }
-async game(req){return this.ctx.blockConcurrencyWhile(async()=>{const out=(x,status=200)=>Response.json(x,{status,headers:{'Cache-Control':'no-store'}});let game=await this.ctx.storage.get('game')||'roulette';if(req.method==='GET')return out({game});if(req.method!=='POST')return out({error:'Invalid method'},405);let b;try{b=await req.json()}catch{return out({error:'Invalid request'},400)}if(!this.env.ADMIN_PASSWORD||b.password!==this.env.ADMIN_PASSWORD)return out({error:'관리자 비밀번호 오류'},403);if(!['roulette','balloon'].includes(b.game))return out({error:'Invalid game'},400);const a=await this.ctx.storage.get('state'),z=await this.ctx.storage.get('balloon');if((a?.spin&&a.spin.end>Date.now())||z?.phase==='running')return out({error:'진행 중인 게임을 종료하거나 초기화하세요'},409);await this.ctx.storage.put('game',b.game);return out({game:b.game})})}
+async game(req){return this.ctx.blockConcurrencyWhile(async()=>{const out=(x,status=200)=>Response.json(x,{status,headers:{'Cache-Control':'no-store'}});let game=await this.ctx.storage.get('game')||'roulette';if(req.method==='GET')return out({game});if(req.method!=='POST')return out({error:'Invalid method'},405);let b;try{b=await req.json()}catch{return out({error:'Invalid request'},400)}if(!this.env.ADMIN_PASSWORD||b.password!==this.env.ADMIN_PASSWORD)return out({error:'관리자 비밀번호 오류'},403);if(!['roulette','balloon'].includes(b.game))return out({error:'Invalid game'},400);const a=await this.ctx.storage.get('state')||{names:[],winners:[],closed:false,spin:null},z=await this.ctx.storage.get('balloon')||{round:1,phase:'waiting',players:[],history:[],winner:null,run:crypto.randomUUID(),start:0};if((a?.spin&&a.spin.end>Date.now())||z?.phase==='running')return out({error:'진행 중인 게임을 종료하거나 초기화하세요'},409);const names=[...new Set([...a.names,...z.players.map(p=>p.name)])];a.names=names;for(const name of names){if(!z.players.some(p=>p.name===name))z.players.push({id:crypto.randomUUID(),token:null,name,count:0,color:Math.round(z.players.length*137.508)%360,last:0,seq:0});}await this.ctx.storage.put({state:a,balloon:z,game:b.game});return out({game:b.game})})}
 }
