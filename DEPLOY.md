@@ -1,0 +1,3 @@
+# NH LUCKY DAY
+
+Connect this repository to Cloudflare Workers (not Pages). Use main branch, root directory, deploy command `npx wrangler deploy`. Set ADMIN_PASSWORD as a secret in Worker settings before use. Participant URL is the deployed URL; host URL adds `?admin`. Generate QR from participant URL separately. Registration is single-use, names are public to visitors, no identity verification. Obtain organizational privacy approval before using employee names. Polling every 600 ms uses server timestamps; synchronization is approximate. Winner is visible in network data before animation ends. Audio requires a tap. No live deployment or multi-device testing performed. Check free plan quotas before event.
