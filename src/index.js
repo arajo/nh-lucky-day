@@ -11,9 +11,9 @@ export class Room {
  return this.ctx.blockConcurrencyWhile(async()=>{
  const fresh=()=>({round:1,phase:'waiting',players:[],history:[],winner:null,run:crypto.randomUUID(),start:0});
  let s=this.balloonCache||(this.balloonCache=await this.ctx.storage.get('balloon')||fresh());
- const path=new URL(req.url).pathname.split('/').pop(), now=Date.now(), goal=()=>40+s.round*10;
+ const path=new URL(req.url).pathname.split('/').pop(), now=Date.now(), goal=()=>s.practice?10:40+s.round*10;
  const out=(x,status=200)=>Response.json(x,{status,headers:{'Cache-Control':'no-store'}});
- const view=()=>({round:s.round,phase:s.phase,players:s.players.map(({id,name,count,color})=>({id,name,count,color})),history:s.history,excluded:s.excluded||[],winner:s.winner,run:s.run,start:s.start,goal:goal(),now:Date.now()});
+ const view=()=>({round:s.round,phase:s.phase,players:s.players.map(({id,name,count,color})=>({id,name,count,color})),history:s.history,practice:!!s.practice,excluded:s.excluded||[],winner:s.winner,run:s.run,start:s.start,goal:goal(),now:Date.now()});
  if(path==='state'&&req.method==='GET')return out(view());
  if(req.method!=='POST')return out({error:'잘못된 요청'},405);
  let b;try{b=await req.json()}catch{return out({error:'잘못된 입력'},400)}
@@ -32,11 +32,11 @@ export class Room {
  if(!Number.isSafeInteger(b.seq)||b.seq<=p.seq)return out(view());
  if(now-p.last<45)return out(view());
  p.last=now;p.seq=b.seq;p.count++;
- if(p.count>=goal()){s.phase='finished';s.winner={id:p.id,name:p.name,round:s.round};s.history.push(s.winner);}
+ if(p.count>=goal()){s.phase='finished';s.winner={id:p.id,name:p.name,round:s.round};if(!s.practice)s.history.push(s.winner);}
  }else{
  
- if(path==='start'){const raffle=await this.ctx.storage.get('state');const excluded=[...new Set([...(raffle?.winners||[]),...s.history.map(w=>w.name)])];if(excluded.length>=10)return out({error:'전체 경품 추첨 완료'},409);if(!s.players.some(p=>p.token&&!excluded.includes(p.name)))return out({error:'참여 가능한 미당첨자가 없습니다'},409);s.excluded=excluded;if(s.phase!=='waiting'||!s.players.length)return out({error:'시작할 수 없습니다'},409);s.phase='running';s.start=now+3000;}
- else if(path==='next'||path==='reset-round'){if(path==='next'&&s.phase!=='finished')return out({error:'현재 라운드를 완료하세요'},409);if(path==='next')s.round++;else s.history=s.history.filter(w=>w.round!==s.round);s.phase='waiting';s.winner=null;s.start=0;s.run=crypto.randomUUID();s.players.forEach(p=>{p.count=0;p.last=0;p.seq=0});}
+ if(path==='practice'){if(s.phase==='running'||!s.players.some(p=>p.token))return out({error:'연습을 시작할 수 없습니다'},409);s.practice=true;s.excluded=[];s.winner=null;s.run=crypto.randomUUID();s.players.forEach(p=>{p.count=0;p.last=0;p.seq=0});s.phase='running';s.start=now+3000;}else if(path==='start'){if(s.practice&&s.phase!=='running'){s.practice=false;s.phase='waiting';s.winner=null;s.run=crypto.randomUUID();s.players.forEach(p=>{p.count=0;p.last=0;p.seq=0});}const raffle=await this.ctx.storage.get('state');const excluded=[...new Set([...(raffle?.winners||[]),...s.history.map(w=>w.name)])];if(excluded.length>=10)return out({error:'전체 경품 추첨 완료'},409);if(!s.players.some(p=>p.token&&!excluded.includes(p.name)))return out({error:'참여 가능한 미당첨자가 없습니다'},409);s.excluded=excluded;if(s.phase!=='waiting'||!s.players.length)return out({error:'시작할 수 없습니다'},409);s.phase='running';s.start=now+3000;}
+ else if(path==='next'||path==='reset-round'){if(path==='next'&&s.phase!=='finished')return out({error:'현재 라운드를 완료하세요'},409);if(!s.practice){if(path==='next')s.round++;else s.history=s.history.filter(w=>w.round!==s.round);}s.practice=false;s.phase='waiting';s.winner=null;s.start=0;s.run=crypto.randomUUID();s.players.forEach(p=>{p.count=0;p.last=0;p.seq=0});}
  else if(path==='reset-all'){s=fresh();const resetId=crypto.randomUUID();await this.ctx.storage.put('state',{names:[],winners:[],closed:false,spin:null,resetId,eventId:resetId});}else return out({error:'Not found'},404);
  }
  this.balloonCache=s;if(path!=='tap'||s.phase==='finished'||now-(this.lastSave||0)>=500){await this.ctx.storage.put('balloon',s);this.lastSave=now;}if(path!=='tap'||s.phase==='finished'||now-(this.lastBroadcast||0)>=100){this.lastBroadcast=now;for(const ws of this.ctx.getWebSockets()){try{ws.send(JSON.stringify(view()))}catch{}}}return out({...view(),...(token?{token,id:s.players.find(p=>p.token===token).id}:{})});
