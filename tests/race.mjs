@@ -34,4 +34,14 @@ fakeNow+=100;let sameSeq=await req('balloon/tap',{token:candidate.token,run:r2.r
 for(let i=0;i<6;i++){fakeNow+=250;out=await tap(candidate,r2.run,7);}
 assert.equal(out.winner.name,candidate.name);assert.equal(out.history.length,2);
 assert.equal((await req('game',{game:'balloon'})).status,200);let bl=(await req('balloon/state')).data;assert.equal(bl.kind,'balloon');assert.ok(bl.goal>=50);assert.equal(bl.history.length,2);
+// A participant present in the shared roster can still claim controls mid-round.
+const extra=await req('join',{name:'추가 참가자'},false);assert.equal(extra.status,200);
+assert.equal((await req('game',{game:'race'})).status,200);
+const lateRace=(await req('balloon/start',{})).data;fakeNow=lateRace.start+100;
+assert.equal((await req('balloon/join',{name:'명단 밖'},false)).status,400);
+const late=await req('balloon/join',{name:'추가 참가자'},false);assert.equal(late.status,200);
+let lateTap=await req('balloon/tap',{token:late.data.token,run:lateRace.run,seq:1,count:1},false);
+assert.equal(lateTap.data.players.find(p=>p.id===late.data.id).count,1);
+assert.equal((await req('balloon/join',{name:'추가 참가자'},false)).status,409);
 console.log('PASS: 35 claimed entries, practice 10 not awarded, 1,716+ tap requests, exactly one server winner, race/roulette/balloon roster and winner history, batch/replay, 50 goal');
+
