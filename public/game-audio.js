@@ -1,57 +1,65 @@
-// Original procedural arcade soundtrack. No external media or network requests.
+// Shared original soundtrack, played through an actual media element for mobile browsers.
 (() => {
-  let context, buffer, source, key='', muted=false, samples=[], offset=0, anchor=0, lastSync=0;
-  const duration=8, step=.25;
-  function observe(serverTime, sent, received=Date.now()){
+  let context, media, enabled=false, key='', samples=[], offset=0, lastSync=0, previewUntil=0, attempt=0, playing=false, problem='';
+  const fallbackDuration=8, file='/lucky-bgm.mp3?v=20261228-4';
+  function observe(serverTime,sent,received=Date.now()){
     if(!Number.isFinite(serverTime))return;
     const rtt=Math.max(0,received-sent);
     samples.push({rtt,offset:serverTime-(sent+received)/2});if(samples.length>8)samples.shift();
     offset=[...samples].sort((a,b)=>a.rtt-b.rtt)[0].offset;
   }
   function now(){return Date.now()+offset}
-  function makeLoop(ctx){
-    const rate=ctx.sampleRate, b=ctx.createBuffer(1,rate*duration,rate), data=b.getChannelData(0);
-    const melody=[72,76,79,76,74,77,81,77,71,74,77,79,72,76,74,67,69,72,76,72,71,74,77,74,72,79,76,74,72,67,69,71];
-    const bass=[48,50,55,48,45,47,48,55];
-    const hz=n=>440*2**((n-69)/12);
-    function note(at,len,n,amp,type){
-      const start=Math.round(at*rate), count=Math.min(Math.floor(len*rate),data.length-start), f=hz(n);
-      for(let i=0;i<count;i++){
-        const t=i/rate, p=2*Math.PI*f*t, env=Math.min(1,t/.009)*Math.min(1,(len-t)/.055)*Math.exp(-t*4);
-        data[start+i]+=amp*env*(type==='bass'?Math.sin(p)+.25*Math.sin(2*p):Math.sin(p)+.22*Math.sin(3*p));
-      }
-    }
-    for(let j=0;j<32;j++){
-      const at=j*step;
-      note(at,.21,melody[j],.085,'lead');
-      if(j%2===0)note(at,.44,bass[Math.floor(j/4)],.10,'bass');
-      // A soft deterministic kick and galloping high percussion.
-      let seed=j+7;for(let i=0;i<Math.floor(.085*rate)&&Math.round(at*rate)+i<data.length;i++){
-        const t=i/rate;seed=(Math.imul(seed,1664525)+1013904223)>>>0;
-        data[Math.round(at*rate)+i]+=(j%2===0?.12*Math.sin(2*Math.PI*(72*t-105*t*t))*Math.exp(-t*43):.045*(seed/4294967296*2-1)*Math.exp(-t*70))*Math.min(1,t/.003);
-      }
-    }
-    return b;
+  function ensure(){
+    if(media)return media;
+    media=new Audio(file);media.preload='auto';media.loop=true;media.muted=false;
+    media.addEventListener('error',()=>{problem='BGM 파일을 불러오지 못했어요. 새로고침 후 다시 눌러주세요.';enabled=false;playing=false});
+    return media;
+  }
+  try{ensure()}catch{problem='이 브라우저에서 BGM 재생을 준비하지 못했어요.'}
+  function duration(){const d=media?.duration;return Number.isFinite(d)&&d>0?d:fallbackDuration}
+  function phase(start){const d=duration();return ((now()-start)/1000%d+d)%d}
+  function seek(t){try{media.currentTime=t}catch{}}
+  function failure(e){return e?.name==='NotAllowedError'?'자동 재생이 차단됐어요. BGM 켜기를 다시 눌러주세요.':'BGM 재생 실패. 새로고침하거나 Safari에서 다시 눌러주세요.'}
+  async function play(){
+    const stamp=++attempt;playing=true;let timer;
+    try{
+      // Call play() itself synchronously in the button's gesture; don't await
+      // a fetch, decode or AudioContext resume first.
+      const promise=ensure().play();
+      await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('시간 초과')),6000)})]);
+      if(stamp!==attempt)return false;
+      playing=false;problem='';return true;
+    }catch(e){
+      if(stamp===attempt){playing=false;enabled=false;problem=failure(e);try{media.pause()}catch{}}
+      return false;
+    }finally{clearTimeout(timer)}
   }
   async function unlock(){
-    try{const C=window.AudioContext||window.webkitAudioContext;if(!C)return false;
-      context ||= new C();muted=false;
-      await context.resume();return context.state==='running';
-    }catch{return false}
+    try{
+      ensure();enabled=true;problem='';previewUntil=now()+1400;key='';media.muted=false;seek(0);
+      const p=play();
+      // Keep legacy effects on non-iOS browsers. iOS uses the native media
+      // path only, avoiding a second Web Audio session interfering with BGM.
+      const nav=window.navigator||{},ios=/iPad|iPhone|iPod/.test(nav.userAgent||'')||(nav.platform==='MacIntel'&&nav.maxTouchPoints>1);
+      if(!ios){try{const C=window.AudioContext||window.webkitAudioContext;if(C){context ||= new C();context.resume().catch(()=>{})}}catch{}}
+      const ok=await p;
+      if(ok)previewUntil=now()+1400;return ok;
+    }catch(e){enabled=false;playing=false;problem=failure(e);return false}
   }
-  function stop(){if(source){try{source.stop()}catch{}source=null}key=''}
-  function mute(){muted=true;stop()}
+  function stop(){if(media&&!media.paused)media.pause();attempt++;playing=false;key='';previewUntil=0}
+  function mute(){enabled=false;problem='';stop()}
   function sync(id,start,end=Infinity){
-    if(!context||context.state!=='running'||muted||!id||!Number.isFinite(start)||now()>=end){stop();return}
-    const current=now(), expected=context.currentTime+(start-current)/1000;
-    if(source&&key===id&&(Math.abs(expected-anchor)<.14||current-lastSync<2000))return;
-    stop();buffer ||= makeLoop(context);
-    const delay=Math.max(.025,(start-current)/1000);
-    const phase=((current+delay*1000-start)/1000%duration+duration)%duration;
-    const src=context.createBufferSource();src.buffer=buffer;src.loop=true;src.connect(context.destination);
-    src.start(context.currentTime+delay,phase);
-    if(Number.isFinite(end))src.stop(context.currentTime+Math.max(delay+.001,(end-current)/1000));
-    source=src;key=id;anchor=expected;lastSync=current;
+    if(!enabled||!media)return;
+    const current=now();
+    if(!id||!Number.isFinite(start)||current>=end||current<start){
+      if(previewUntil&&(playing||current<previewUntil)&&current<end)return;
+      if(key||!media.paused||playing)stop();return;
+    }
+    previewUntil=0;const target=phase(start);
+    if(key!==id){key=id;seek(target);lastSync=current;if(media.paused&&!playing)play();return}
+    const d=duration(),delta=Math.abs(media.currentTime-target),drift=Math.min(delta,Math.abs(d-delta));
+    if(current-lastSync>1200&&drift>.2){seek(target);lastSync=current}
+    if(media.paused&&!playing)play();
   }
-  window.GameSound={observe,now,unlock,mute,stop,sync,get context(){return context},get enabled(){return !muted&&context?.state==='running'}};
+  window.GameSound={observe,now,unlock,mute,stop,sync,get context(){return context},get enabled(){return enabled},get error(){return problem},get playing(){return !!media&&!media.paused&&!playing}};
 })();

@@ -42,23 +42,35 @@ let second=pendingHttp.shift();const seq2=second.b.seq;second.reject(Error('lost
 $('goLeft').emit('click',{detail:0});assert.equal($('count').textContent,'3 / 50');
 assert.match(source,/>TOUCH<\/button>/);assert.equal((source.match(/>TOUCH<\/button>/g)||[]).length,2);
 console.log('PASS: both mobile pointer targets, click deduplication, countdown gating, optimistic 1-step movement, same-sequence retry, accessible click');
-// Audio scheduling: different device clocks and a late join converge to the same server phase.
+// Media scheduling: different device clocks and a late join converge to the
+// same server phase. Exercise immediate audible-preview play, pause, replay
+// restriction and muted behavior without a real device.
 const audioScript=fs.readFileSync(new URL('../public/game-audio.js',import.meta.url),'utf8');
 function device(deviceTime){
-  let current=deviceTime,starts=[];
-  class AudioContext{
-    sampleRate=8000;currentTime=10;state='running';destination={};
-    resume(){return Promise.resolve()}
-    createBuffer(ch,n){const data=new Float32Array(n);return {getChannelData:()=>data}}
-    createBufferSource(){return {connect(){},start(t,p){starts.push({t,p})},stop(){}}}
+  let current=deviceTime,media,plays=[],reject=false;
+  class Audio{
+    constructor(url){this.url=url;this.paused=true;this.currentTime=0;this.duration=8;media=this}
+    addEventListener(){}
+    play(){plays.push(this.currentTime);if(reject){const e=Error('autoplay');e.name='NotAllowedError';return Promise.reject(e)}this.paused=false;return Promise.resolve()}
+    pause(){this.paused=true}
   }
-  const context=vm.createContext({window:{AudioContext},Date:class extends Date{static now(){return current}},Math,Float32Array});
+  const context=vm.createContext({window:{navigator:{userAgent:'iPhone'}},Audio,setTimeout,clearTimeout,Date:class extends Date{static now(){return current}},Math});
   vm.runInContext(audioScript,context);
-  return {g:context.window.GameSound,starts,set:n=>current=n};
+  return {g:context.window.GameSound,plays,media,set:n=>current=n,block:v=>reject=v};
 }
 const a=device(11000),b=device(21000);
 a.g.observe(10000,10980,11020);b.g.observe(10000,20980,21020);
-await a.g.unlock();await b.g.unlock();a.g.sync('race',10500);b.g.sync('race',10500);
-assert.ok(Math.abs(a.starts[0].t-b.starts[0].t)<.001);assert.ok(Math.abs(a.starts[0].p-b.starts[0].p)<.001);
-b.set(22250);b.g.sync('newrace',10500);assert.ok(Math.abs(b.starts.at(-1).p-.775)<.001);
-console.log('PASS: offset-corrected shared BGM start and late join phase; mocked audio scheduling');
+const au=a.g.unlock();assert.equal(a.plays.length,1);await au;await b.g.unlock();
+assert.equal(a.media.paused,false);assert.equal(a.media.url,'/lucky-bgm.mp3?v=20261228-4');
+a.g.sync(null);assert.equal(a.media.paused,false);
+a.set(12500);b.set(22500);a.g.sync(null);b.g.sync(null);assert.equal(a.media.paused,true);assert.equal(b.media.paused,true);
+a.g.sync('race',12000);b.g.sync('race',12000);assert.equal(a.media.paused,true);assert.equal(b.media.paused,true);
+a.set(13000);b.set(23000);a.g.sync('race',12000);b.g.sync('race',12000);await Promise.resolve();
+assert.equal(a.media.currentTime,0);assert.equal(b.media.currentTime,0);assert.equal(a.media.paused,false);
+const c=device(22250);c.g.observe(10000,20980,21020);await c.g.unlock();c.g.sync('late',10500);
+assert.ok(Math.abs(c.media.currentTime-.75)<.001);
+a.g.sync('race',12000,12001);assert.equal(a.media.paused,false);
+a.set(13005);a.g.sync('race',12000,12001);assert.equal(a.media.paused,true);
+a.block(true);a.set(14000);a.g.sync('next',13000);await settle();assert.equal(a.g.enabled,false);assert.match(a.g.error,/차단/);
+a.block(false);await a.g.unlock();a.g.mute();assert.equal(a.media.paused,true);assert.equal(a.g.enabled,false);
+console.log('PASS: explicit media play preview, countdown wait, corrected shared BGM phase, late join, stop, autoplay error and retry (mocked iPhone media)');
